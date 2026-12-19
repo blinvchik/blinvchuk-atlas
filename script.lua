@@ -27,6 +27,10 @@ local addLine = nil
 local logBuf = {}
 local busy = false
 local nearKill = false
+local flightId = 0
+local noclipConn = nil
+local savedCollide = setmetatable({}, { __mode = "k" })
+local TweenSpeed = 1000   -- стадов в секунду (меняется в Farming -> Tween Fly)
 
 -- ========== Лог ==========
 local function log(msg)
@@ -291,6 +295,70 @@ local function passKill()
         log("Anti Kill Blocks: опасных блоков рядом нет, касания включены")
     end
     setCharTouch(found == nil)
+end
+
+-- ========== Tween Fly: прямой полёт к полю сквозь постройки ==========
+local function startNoclip()
+    if noclipConn then return end
+    noclipConn = RunService.Stepped:Connect(function()
+        local c = char()
+        if not c then return end
+        for _, p in ipairs(c:GetDescendants()) do
+            if p:IsA("BasePart") then
+                if savedCollide[p] == nil then savedCollide[p] = p.CanCollide end
+                p.CanCollide = false
+            end
+        end
+    end)
+end
+
+local function stopNoclip()
+    if noclipConn then
+        noclipConn:Disconnect()
+        noclipConn = nil
+    end
+    for p, v in pairs(savedCollide) do
+        if p.Parent then p.CanCollide = v end
+    end
+    table.clear(savedCollide)
+    local h = hum()
+    if h then h.PlatformStand = false end
+end
+
+local function flyTo(target)
+    flightId += 1
+    local myId = flightId
+    local h = hum()
+    if not (hrp() and h) then return false end
+    startNoclip()
+    h.PlatformStand = true
+    local arrived = false
+    while running and myId == flightId do
+        local r = hrp()
+        if not (r and r.Parent) then break end
+        local diff = target - r.Position
+        local dist = diff.Magnitude
+        if dist < 1.5 then
+            arrived = true
+            break
+        end
+        local dt = RunService.Heartbeat:Wait()
+        r.AssemblyLinearVelocity = Vector3.zero
+        r.CFrame = r.CFrame + diff.Unit * math.min(TweenSpeed * dt, dist)
+    end
+    if myId == flightId then stopNoclip() end
+    return arrived
+end
+
+local function flyToField(name)
+    local z = workspace:FindFirstChild("FlowerZones")
+    local f = z and z:FindFirstChild(name)
+    if not f then return log("Tween: поле не найдено — " .. name) end
+    log("Tween: лечу на " .. name .. " (скорость " .. TweenSpeed .. ")")
+    task.spawn(function()
+        local target = Vector3.new(f.Position.X, f.Position.Y + f.Size.Y / 2 + 6, f.Position.Z)
+        if flyTo(target) then log("Tween: прилетел на " .. name) end
+    end)
 end
 
 -- ========== Проход по игрокам и мелкие периодические задачи (раз в секунду) ==========
@@ -687,6 +755,55 @@ local ok, err = pcall(function()
     toggleRow(s3, "Fast Tween To Rares")
     dropdown(s3, "Rares List", RaresItems)
 
+    -- Вкладка Farming: Tween Fly
+    local function actionButton(parent, text, cb)
+        local b = new("TextButton", {
+            Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = HEAD, BorderSizePixel = 0,
+            Text = text, TextColor3 = WHITE, Font = Enum.Font.GothamBold, TextSize = 14,
+            AutoButtonColor = false, LayoutOrder = nextOrder(),
+        }, parent)
+        corner(b, 6)
+        b.MouseButton1Click:Connect(cb)
+    end
+    local s4 = section(pages["Farming"], "Tween Fly")
+    local srow = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, LayoutOrder = nextOrder(),
+    }, s4)
+    new("TextLabel", {
+        Size = UDim2.new(1, -90, 1, 0), BackgroundTransparency = 1, Text = "Tween Speed",
+        TextColor3 = WHITE, Font = Enum.Font.Gotham, TextSize = 15, TextXAlignment = LEFT,
+    }, srow)
+    local sbox = new("TextBox", {
+        Size = UDim2.fromOffset(80, 26), Position = UDim2.new(1, -80, 0, 2),
+        BackgroundColor3 = BOX, Text = tostring(TweenSpeed), TextColor3 = WHITE,
+        Font = Enum.Font.GothamBold, TextSize = 14, ClearTextOnFocus = false,
+    }, srow)
+    corner(sbox, 5)
+    sbox.FocusLost:Connect(function()
+        local v = tonumber(sbox.Text)
+        if v then TweenSpeed = math.clamp(v, 10, 2000) end
+        sbox.Text = tostring(TweenSpeed)
+        log("Tween Speed: " .. TweenSpeed)
+    end)
+    actionButton(s4, "Стоп полёта", function()
+        flightId += 1
+        stopNoclip()
+        log("Tween: полёт остановлен")
+    end)
+    local zones = workspace:FindFirstChild("FlowerZones")
+    local fieldNames = {}
+    if zones then
+        for _, z in ipairs(zones:GetChildren()) do
+            if z:IsA("BasePart") then table.insert(fieldNames, z.Name) end
+        end
+        table.sort(fieldNames)
+    else
+        log("Tween: FlowerZones не найден, список полей пуст")
+    end
+    for _, name in ipairs(fieldNames) do
+        actionButton(s4, name, function() flyToField(name) end)
+    end
+
     showTab("Debug")
 
     -- Консоль лога
@@ -785,6 +902,8 @@ local ok, err = pcall(function()
         pcall(Handlers["Anti Lag"], false)
         pcall(function() RunService:Set3dRenderingEnabled(true) end)
         pcall(applyAnon, false)
+        flightId += 1
+        pcall(stopNoclip)
         pcall(setCharTouch, true)
         for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
         if gui then gui:Destroy() end
